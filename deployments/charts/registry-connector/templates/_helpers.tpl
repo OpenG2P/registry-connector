@@ -46,8 +46,13 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- tpl .Values.global.connectorDBUserPasswordKey . -}}
 {{- end -}}
 
+{{/* Public hostname; may be a template (e.g. '{{ .Release.Name }}-connector.{{ .Values.global.baseDomain }}' from a parent chart). */}}
+{{- define "registry-connector.hostname" -}}
+{{- tpl .Values.global.connectorHostname . -}}
+{{- end -}}
+
 {{- define "registry-connector.partnerBaseUrl" -}}
-{{- printf "http://%s.%s.svc.cluster.local" .Values.global.partnerApiService .Release.Namespace -}}
+{{- printf "http://%s.%s.svc.cluster.local" (tpl .Values.global.partnerApiService .) .Release.Namespace -}}
 {{- end -}}
 
 {{- define "registry-connector.postgresWaitArgs" -}}

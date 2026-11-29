@@ -1,4 +1,5 @@
 global:
+  # May be a template, e.g. '{{ .Release.Name }}-connector.example.org'.
   connectorHostname: connector.example.org
   postgresqlHost: commons-postgresql
   postgresqlPort: 5432
@@ -11,6 +12,7 @@ global:
   redisPort: 6379
   redisDb: 1
   # In-cluster Partner API service name (no scheme). Chart builds the base URL.
+  # May be a template, e.g. '{{ .Release.Name }}-partner-api'.
   partnerApiService: registry-partner-api
   # Optional secret with DSNs for Connector UI metadata dropdowns.
   metadataDsnSecret: ""
