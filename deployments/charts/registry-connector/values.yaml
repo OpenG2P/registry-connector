@@ -8,6 +8,7 @@ global:
   connectorDBUser: '{{ if eq .Release.Name "connector" }}connector_user{{ else }}{{ printf "%s_connector_user" .Release.Name | replace "-" "_" }}{{ end }}'
   connectorDBSecret: '{{ if eq .Release.Name "connector" }}connector{{ else }}{{ .Release.Name }}-connector{{ end }}'
   connectorDBUserPasswordKey: '{{ if eq .Release.Name "connector" }}connector-db-user{{ else }}{{ .Release.Name }}-connector-db-user{{ end }}'
+  # May be a template, e.g. '{{ .Release.Name }}-redis-master' (a parent registry's own Redis).
   redisHost: commons-redis-master
   redisPort: 6379
   redisDb: 1
