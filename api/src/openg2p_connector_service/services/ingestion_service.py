@@ -15,6 +15,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import metrics as connector_metrics
 from ..clients import PartnerIngestClient
 from ..config import get_settings
+from ..documents import (
+    DocumentPullConfig,
+    DocumentPullError,
+    DocumentPullResult,
+    DocumentPullService,
+    HttpUrlFetcher,
+    RegistryDocumentStore,
+)
+from ..documents.fetchers import ChainedFetcher, DataUriFetcher
+from ..documents.store import StorageSettings
 from ..mappers import JmesPathMapper, PassthroughMapper
 from ..models import (
     ConnectorDefinition,
@@ -141,6 +151,55 @@ class IngestionService:
                 t_pipeline_start=started_at,
             )
 
+        # --- ODK field normalize (ODK Central connectors only; opt out with
+        # source_config_json.odk_normalize=false) ---
+        if (
+            isinstance(mapped, dict)
+            and connector.transport_type == "odk_central"
+            and str(connector.get_source_config().get("odk_normalize", True)).lower()
+            not in ("false", "0", "no", "off")
+        ):
+            from .odk_payload_normalize import normalize_odk_payload
+
+            mapped = normalize_odk_payload(mapped)
+
+        # --- document pull: fetch referenced files, store, swap in document ids ---
+        if isinstance(mapped, dict):
+            try:
+                pull_result = await self._pull_documents(connector, data, mapped, source_event_id)
+            except DocumentPullError as exc:
+                self._attach_run_payload(run, source=raw_data, mapped=mapped, outbound=None)
+                return await self._fail_run(
+                    run, exc, connector, source_event_id, raw_data, session,
+                    connector_id=connector_id,
+                    error_category=exc.category,
+                    t_pipeline_start=started_at,
+                )
+            except (ValueError, TypeError) as exc:
+                self._attach_run_payload(run, source=raw_data, mapped=mapped, outbound=None)
+                return await self._fail_run(
+                    run, exc, connector, source_event_id, raw_data, session,
+                    connector_id=connector_id,
+                    error_category="config",
+                    t_pipeline_start=started_at,
+                )
+            except Exception as exc:  # never escape process_record (run stuck IN_PROGRESS)
+                self._attach_run_payload(run, source=raw_data, mapped=mapped, outbound=None)
+                return await self._fail_run(
+                    run, exc, connector, source_event_id, raw_data, session,
+                    connector_id=connector_id,
+                    error_category="transient",
+                    t_pipeline_start=started_at,
+                )
+            if pull_result is not None and (pull_result.count or pull_result.skipped):
+                _logger.info(
+                    "Document pull: %d pulled (%d reused), %d skipped",
+                    pull_result.count,
+                    pull_result.reused,
+                    len(pull_result.skipped),
+                    extra={**log_ctx, "skipped": pull_result.skipped[:10]},
+                )
+
         # --- optional pre-ingest validation ---
         if get_settings().validate_mapped_payload and connector.validation_schema_json:
             try:
@@ -225,6 +284,76 @@ class IngestionService:
             connector_id=connector_id,
         ).observe(time.perf_counter() - started_at)
         return run
+
+    async def _pull_documents(
+        self,
+        connector: ConnectorDefinition,
+        record: dict[str, Any],
+        mapped: dict[str, Any],
+        source_event_id: str | None = None,
+    ) -> DocumentPullResult | None:
+        """Run document pull on *mapped* in place. Works for every transport;
+        *record* is the source record a transport fetcher reads ids from
+        (e.g. ODK ``__id``)."""
+        source_config = connector.get_source_config()
+        cfg = DocumentPullConfig.from_source_config(source_config)
+        if not cfg.enabled:
+            return None
+        storage = StorageSettings.resolve(cfg.storage, get_settings())
+        if storage is None:
+            raise ValueError(
+                "document_pull is enabled but the object store is not configured: set "
+                "CONNECTOR_S3_ENDPOINT/_ACCESS_KEY/_SECRET_KEY and CONNECTOR_REGISTRY_DB_DSN "
+                "(or document_pull.storage overrides)"
+            )
+
+        auth_headers: dict[str, str] = {}
+        try:
+            from ..auth import get_auth_strategy
+
+            auth_ctx = await get_auth_strategy(connector.auth_type).get_auth_context(connector)
+            auth_headers = dict(auth_ctx.headers or {})
+        except Exception as exc:  # auth is optional for inline / public documents
+            _logger.debug("document pull: no connector auth headers: %s", exc)
+
+        timeout = float(source_config.get("http_timeout_seconds") or 60.0)
+        transport_fetcher = None
+        try:
+            from ..transports import get_transport
+
+            transport = get_transport(connector.transport_type)
+            transport_fetcher = await transport.document_fetcher(
+                connector, record, auth_headers=auth_headers or None
+            )
+        except Exception as exc:
+            if cfg.on_error == "fail":
+                raise DocumentPullError(
+                    f"could not prepare source document fetcher: {exc}"
+                ) from exc
+            _logger.warning("document pull: no transport fetcher: %s", exc)
+            transport_fetcher = None
+
+        http_headers = dict(cfg.http.headers)
+        if cfg.http.use_connector_auth:
+            http_headers = {**auth_headers, **http_headers}
+        fetcher = ChainedFetcher(
+            DataUriFetcher(),
+            transport_fetcher,
+            HttpUrlFetcher(
+                allowed_hosts=[*cfg.http.allowed_hosts, *cfg.template_hosts()],
+                headers=http_headers,
+                timeout=max(5.0, min(timeout, 300.0)),
+                verify=cfg.http.verify_tls,
+            ),
+        )
+        scope = f"{connector.connector_id}|{source_event_id or ''}"
+        try:
+            service = DocumentPullService(
+                cfg, fetcher, RegistryDocumentStore(storage), scope=scope
+            )
+            return await service.apply(mapped)
+        finally:
+            await fetcher.aclose()
 
     def _extract_envelope(
         self, connector: ConnectorDefinition, raw_data: dict[str, Any]

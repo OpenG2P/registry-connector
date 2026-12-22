@@ -1,8 +1,11 @@
 from abc import ABC, abstractmethod
-from typing import Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from ..models import ConnectorDefinition
 from .checkpoints import Checkpoint, CheckpointMode, TransportCapability
+
+if TYPE_CHECKING:
+    from ..documents.fetchers import DocumentFetcher
 
 
 class SourceRecord:
@@ -58,3 +61,14 @@ class BaseTransport(ABC):
     ) -> AsyncIterator[SourceRecord]:
         """Yield records from the external source."""
         ...
+
+    async def document_fetcher(
+        self,
+        connector: ConnectorDefinition,
+        record: dict[str, Any],
+        auth_headers: dict[str, str] | None = None,
+    ) -> "DocumentFetcher | None":
+        """Return a fetcher for documents referenced by *record* (the raw
+        source record, before mapping), or ``None`` when the transport has no
+        source-specific way to download them. Used by document pull."""
+        return None
