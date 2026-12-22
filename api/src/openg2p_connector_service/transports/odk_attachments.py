@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import quote as _quote
 
@@ -9,10 +10,14 @@ import httpx
 
 from ..documents.fetchers import (
     DocumentFetcher,
+    DocumentPending,
     FetchedDocument,
     guess_content_type,
     read_limited,
 )
+
+
+_FILENAME = re.compile(r"^[^/\\:]+\.[A-Za-z][A-Za-z0-9]{0,7}$")
 
 
 class OdkAttachmentFetcher(DocumentFetcher):
@@ -44,6 +49,7 @@ class OdkAttachmentFetcher(DocumentFetcher):
         self._owns_client = client is None
         self._client = client or httpx.AsyncClient(timeout=timeout)
         self._names: set[str] | None = None
+        self._pending: set[str] = set()
 
     def _submission_url(self, *, draft: bool) -> str:
         form = f"{self._base}/v1/projects/{self._project_id}/forms/{_quote(self._form_id, safe='')}"
@@ -64,11 +70,9 @@ class OdkAttachmentFetcher(DocumentFetcher):
             if resp.status_code == 404:
                 continue
             resp.raise_for_status()
-            self._names = {
-                str(a.get("name"))
-                for a in resp.json()
-                if isinstance(a, dict) and a.get("name") and a.get("exists", True)
-            }
+            items = [a for a in resp.json() if isinstance(a, dict) and a.get("name")]
+            self._names = {str(a["name"]) for a in items}
+            self._pending = {str(a["name"]) for a in items if a.get("exists") is False}
             return self._names
         self._names = set()
         return self._names
@@ -76,8 +80,8 @@ class OdkAttachmentFetcher(DocumentFetcher):
     def can_fetch(self, reference: str) -> bool:
         if self._names is not None and reference in self._names:
             return True
-        # A bare filename (no scheme / path) is an attachment reference.
-        return "://" not in reference and "/" not in reference and "." in reference
+        # A bare filename with an extension (no scheme / path).
+        return bool(_FILENAME.match(reference))
 
     def stable_key(self, reference: str) -> str:
         return (
@@ -100,6 +104,13 @@ class OdkAttachmentFetcher(DocumentFetcher):
                     content_type=guess_content_type(reference, resp.headers.get("content-type")),
                     filename=reference,
                 )
+        # 404 everywhere: if ODK lists it as not yet uploaded, retry later.
+        try:
+            await self.list_references()
+        except httpx.HTTPError:
+            pass
+        if reference in self._pending:
+            raise DocumentPending(f"ODK attachment {reference} not uploaded yet")
         raise last_exc or FileNotFoundError(reference)
 
     async def aclose(self) -> None:

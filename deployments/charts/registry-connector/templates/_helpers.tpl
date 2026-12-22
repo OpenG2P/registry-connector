@@ -110,7 +110,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- if .Values.global.s3Secret }}
 - name: CONNECTOR_S3_ENDPOINT
-  value: {{ printf "%s:%s" (tpl .Values.global.s3ServiceName $) (toString .Values.global.s3Port) | quote }}
+  value: {{ printf "%s:%s" (tpl (required "global.s3ServiceName is required when global.s3Secret is set" .Values.global.s3ServiceName) $) (toString (required "global.s3Port is required when global.s3Secret is set" .Values.global.s3Port)) | quote }}
 - name: CONNECTOR_S3_ACCESS_KEY
   valueFrom:
     secretKeyRef:
