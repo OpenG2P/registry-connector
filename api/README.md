@@ -134,6 +134,60 @@ wrap it in the G2P envelope, and call the Registry Partner API.
 }
 ```
 
+## Document pull
+
+Pulls files referenced by a source record (ODK attachments, or any http(s) URL),
+uploads them to the registry's object store (Garage / any S3 API, `documents`
+bucket), writes a `g2p_registry_documents` catalog row, and replaces the
+reference in the payload with the registry `document_id`. The registry then
+links them on both pipeline paths: ADD (intake form submission documents) and
+UPDATE (change-request documents), via `documents: [{document_id, label}]` on
+the section row.
+
+Global settings (same names as the registry's document handler):
+`CONNECTOR_S3_ENDPOINT`, `CONNECTOR_S3_ACCESS_KEY`, `CONNECTOR_S3_SECRET_KEY`,
+`CONNECTOR_S3_SECURE`, `CONNECTOR_S3_REGION` (default `us-east-1`),
+`CONNECTOR_S3_DOCUMENTS_BUCKET` (default `documents`) and
+`CONNECTOR_REGISTRY_DB_DSN`. Helm: set `global.s3Secret` (e.g. `commons-s3`)
+and `global.s3ServiceName` (e.g. `garage.<baseDomain>`).
+
+Per connector, in `source_config_json`:
+
+```json
+{
+  "document_pull": {
+    "mode": "fields",
+    "fields": [
+      {"path": "household_documents.*.household_attachment_*", "label": "{key}"},
+      {"path": "members[*].id_photo", "label": "ID photo"}
+    ],
+    "output": "object",
+    "collect_into": null,
+    "on_error": "skip",
+    "max_bytes": 20971520
+  }
+}
+```
+
+- `mode`: `fields` pulls only the listed paths; `auto` (ODK) lists the
+  submission's attachments and pulls every payload value equal to an
+  attachment name.
+- `path`: dotted keys; `*` / `prefix*` match mapping keys, `[*]` iterates a
+  list, `[n]` picks an index.
+- `label`: literal or template with `{key}` (leaf key) and `{filename}`.
+- `output`: `object` → `{"document_id", "label"}`; `id` → bare id string.
+- `collect_into`: optional dotted path of a list that also gets every pulled
+  `{document_id, label}`.
+- `on_error`: `skip` keeps the original value; `fail` fails the run into the
+  DLQ (category `transient`) for replay.
+- `storage`: optional per-connector overrides of the `s3_*` /
+  `registry_db_dsn` settings and `bucket`.
+
+Document ids are derived from the source (ODK: server, project, form,
+instance id, filename), so retries and DLQ replays reuse the stored document
+instead of uploading a duplicate. ODK draft forms fall back to
+`/draft/submissions/...` automatically.
+
 ## Auth strategies
 
 | `auth_type` | Description | Secrets required |

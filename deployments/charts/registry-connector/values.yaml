@@ -16,6 +16,22 @@ global:
   metadataDsnSecret: ""
   masterDataDsnKey: master_data_dsn
   registryDsnKey: registry_db_dsn
+  # Optional: registry DB DSN for ODK attachment catalog writes (when metadataDsnSecret unset).
+  registryDbSecret: ""
+  registryDbDsnKey: registry_db_dsn
+  # Optional: object store for document pull (source_config_json.document_pull).
+  # Same conventions as the registry 1.3 chart: commons Garage over S3 API,
+  # credentials from the secret the Garage init job writes. Leave s3Secret
+  # empty to disable. Requires registry DB DSN (registryDsnKey / registryDbSecret)
+  # for g2p_registry_documents catalog writes.
+  s3Secret: ""   # e.g. commons-s3
+  s3ServiceName: ""   # Garage public host, e.g. garage.example.org (templated)
+  s3Port: "443"
+  s3AccessKey: root-user
+  s3SecretKey: root-password
+  s3Secure: true
+  s3Region: us-east-1
+  documentsBucketName: documents
 
 imagePullSecrets: []
 
