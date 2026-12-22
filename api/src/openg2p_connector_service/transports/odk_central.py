@@ -356,15 +356,16 @@ class OdkCentralTransport(BaseTransport):
         from .odk_attachments import OdkAttachmentFetcher
 
         cfg = connector.get_source_config()
-        instance_id = None
-        if isinstance(record, dict):
-            instance_id = record.get("__id") or (record.get("meta") or {}).get("instanceID")
+        # Root __id, not meta.instanceID (that is the version id of edited
+        # submissions, and attachment URLs are keyed by the root id).
+        instance_id = record.get("__id") if isinstance(record, dict) else None
         project_id, form_id = cfg.get("project_id"), cfg.get("form_id")
         if not (instance_id and project_id and form_id):
             _logger.warning(
                 "ODK document pull: missing __id/project_id/form_id; attachments not pulled"
             )
             return None
+        timeout = float(cfg.get("http_timeout_seconds", get_settings().odk_http_timeout_seconds))
         headers = dict(auth_headers or {})
         base = (cfg.get("base_url") or "").rstrip("/")
         if not headers:
@@ -373,7 +374,6 @@ class OdkCentralTransport(BaseTransport):
             if auth_ctx.base_url:
                 base = auth_ctx.base_url.rstrip("/")
         base = base or self._resolve_base_url(cfg)
-        timeout = float(cfg.get("http_timeout_seconds", get_settings().odk_http_timeout_seconds))
         return OdkAttachmentFetcher(
             base_url=base,
             project_id=project_id,

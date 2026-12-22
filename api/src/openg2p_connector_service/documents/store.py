@@ -23,6 +23,10 @@ _logger = logging.getLogger("connector.documents.store")
 _DOC_NAMESPACE = uuid.UUID("5d8e0c2a-6f0b-4b7e-9a51-3c1d2f7e8a90")
 
 _engines: dict[str, Any] = {}
+_buckets_ready: set[tuple[str, str]] = set()
+
+# Registry DocumentBucket values usable for record documents.
+REGISTRY_DOCUMENT_BUCKETS = frozenset({"documents", "default"})
 
 
 def document_ids_for(stable_key: str) -> tuple[str, str]:
@@ -88,31 +92,31 @@ class StorageSettings:
 
     @classmethod
     def resolve(cls, overrides: dict[str, Any], settings: Any) -> "StorageSettings | None":
-        def pick(key: str, setting: str, default: Any = "") -> Any:
-            value = overrides.get(key)
-            if value in (None, ""):
-                value = getattr(settings, setting, default)
-            return default if value is None else value
-
-        endpoint = str(pick("s3_endpoint", "s3_endpoint")).strip()
-        access = str(pick("s3_access_key", "s3_access_key")).strip()
-        secret = str(pick("s3_secret_key", "s3_secret_key")).strip()
-        dsn = str(pick("registry_db_dsn", "registry_db_dsn")).strip()
-        if not (endpoint and access and secret and dsn):
+        """Credentials, endpoint and DSN come only from service settings;
+        connector config may override ``bucket`` and ``created_by``."""
+        endpoint = str(getattr(settings, "s3_endpoint", "") or "").strip()
+        access = str(getattr(settings, "s3_access_key", "") or "").strip()
+        secret = str(getattr(settings, "s3_secret_key", "") or "").strip()
+        dsn = str(getattr(settings, "registry_db_dsn", "") or "").strip()
+        host = endpoint.split("://", 1)[-1].split(":", 1)[0].strip("/")
+        if not (host and access and secret and dsn):
             return None
-        secure = pick("s3_secure", "s3_secure", False)
-        if isinstance(secure, str):
-            secure = secure.strip().lower() in ("1", "true", "yes", "on")
         bucket = str(
             overrides.get("bucket")
-            or pick("s3_documents_bucket", "s3_documents_bucket", "documents")
+            or getattr(settings, "s3_documents_bucket", "")
+            or "documents"
         )
+        if bucket not in REGISTRY_DOCUMENT_BUCKETS:
+            raise ValueError(
+                f"document bucket {bucket!r} is not one the registry resolves "
+                f"(physical name == DocumentBucket value): {sorted(REGISTRY_DOCUMENT_BUCKETS)}"
+            )
         return cls(
             s3_endpoint=endpoint,
             s3_access_key=access,
             s3_secret_key=secret,
-            s3_secure=bool(secure),
-            s3_region=str(pick("s3_region", "s3_region", "us-east-1") or "us-east-1"),
+            s3_secure=bool(getattr(settings, "s3_secure", False)),
+            s3_region=str(getattr(settings, "s3_region", "") or "us-east-1"),
             bucket=bucket,
             registry_db_dsn=dsn,
             created_by=str(overrides.get("created_by") or "connector"),
@@ -163,15 +167,41 @@ class RegistryDocumentStore(DocumentStore):
             aws_access_key_id=self._cfg.s3_access_key,
             aws_secret_access_key=self._cfg.s3_secret_key,
             region_name=self._cfg.s3_region,
-            # Garage serves path-style; SigV4 region must match its s3_region.
-            config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+            # Garage: path-style, SigV4 region must equal its s3_region, and no
+            # flexible (CRC) checksums that older Garage versions reject.
+            config=Config(
+                signature_version="s3v4",
+                s3={"addressing_style": "path"},
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            ),
         ) as client:
+            await self._ensure_bucket(client)
             await client.put_object(
                 Bucket=self._cfg.bucket,
                 Key=store_id,
                 Body=doc.content,
                 ContentType=doc.content_type,
             )
+
+    async def _ensure_bucket(self, client) -> None:
+        """Like the registry handler: create the bucket on first use. Garage
+        keys may lack create rights; then the bucket must be pre-provisioned
+        (the commons Garage init job does that)."""
+        key = (self._endpoint_url(), self._cfg.bucket)
+        if key in _buckets_ready:
+            return
+        from botocore.exceptions import ClientError
+
+        try:
+            await client.head_bucket(Bucket=self._cfg.bucket)
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code not in ("404", "NoSuchBucket", "NotFound"):
+                raise
+            await client.create_bucket(Bucket=self._cfg.bucket)
+            _logger.info("Created bucket %s", self._cfg.bucket)
+        _buckets_ready.add(key)
 
     async def _insert_catalog(self, document_id: str, store_id: str, filename: str) -> None:
         from sqlalchemy import text
