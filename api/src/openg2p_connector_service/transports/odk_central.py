@@ -346,6 +346,44 @@ class OdkCentralTransport(BaseTransport):
                     break
                 skip += page_size
 
+    async def document_fetcher(
+        self,
+        connector: ConnectorDefinition,
+        record: dict[str, Any],
+        auth_headers: dict[str, str] | None = None,
+    ) -> "OdkAttachmentFetcher | None":
+        """Fetcher for this submission's attachments (document pull)."""
+        from .odk_attachments import OdkAttachmentFetcher
+
+        cfg = connector.get_source_config()
+        instance_id = None
+        if isinstance(record, dict):
+            instance_id = record.get("__id") or (record.get("meta") or {}).get("instanceID")
+        project_id, form_id = cfg.get("project_id"), cfg.get("form_id")
+        if not (instance_id and project_id and form_id):
+            _logger.warning(
+                "ODK document pull: missing __id/project_id/form_id; attachments not pulled"
+            )
+            return None
+        headers = dict(auth_headers or {})
+        base = (cfg.get("base_url") or "").rstrip("/")
+        if not headers:
+            auth_ctx = await get_auth_strategy(connector.auth_type).get_auth_context(connector)
+            headers = dict(auth_ctx.headers)
+            if auth_ctx.base_url:
+                base = auth_ctx.base_url.rstrip("/")
+        base = base or self._resolve_base_url(cfg)
+        timeout = float(cfg.get("http_timeout_seconds", get_settings().odk_http_timeout_seconds))
+        return OdkAttachmentFetcher(
+            base_url=base,
+            project_id=project_id,
+            form_id=str(form_id),
+            instance_id=str(instance_id),
+            headers=headers,
+            use_draft=_cfg_bool(cfg, "use_draft", default=False),
+            timeout=max(5.0, min(timeout, 300.0)),
+        )
+
     @classmethod
     async def _resolve_navigation_links(
         cls,

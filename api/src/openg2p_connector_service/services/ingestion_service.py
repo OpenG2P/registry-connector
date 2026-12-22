@@ -15,6 +15,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import metrics as connector_metrics
 from ..clients import PartnerIngestClient
 from ..config import get_settings
+from ..documents import (
+    DocumentPullConfig,
+    DocumentPullError,
+    DocumentPullResult,
+    DocumentPullService,
+    HttpUrlFetcher,
+    RegistryDocumentStore,
+)
+from ..documents.fetchers import ChainedFetcher
+from ..documents.store import StorageSettings
 from ..mappers import JmesPathMapper, PassthroughMapper
 from ..models import (
     ConnectorDefinition,
@@ -141,6 +151,41 @@ class IngestionService:
                 t_pipeline_start=started_at,
             )
 
+        # --- ODK field normalize ---
+        if isinstance(mapped, dict):
+            from .odk_payload_normalize import normalize_odk_payload
+
+            mapped = normalize_odk_payload(mapped)
+
+        # --- document pull: fetch referenced files, store, swap in document ids ---
+        if isinstance(mapped, dict):
+            try:
+                pull_result = await self._pull_documents(connector, data, mapped)
+            except DocumentPullError as exc:
+                self._attach_run_payload(run, source=raw_data, mapped=mapped, outbound=None)
+                return await self._fail_run(
+                    run, exc, connector, source_event_id, raw_data, session,
+                    connector_id=connector_id,
+                    error_category="transient",
+                    t_pipeline_start=started_at,
+                )
+            except ValueError as exc:
+                self._attach_run_payload(run, source=raw_data, mapped=mapped, outbound=None)
+                return await self._fail_run(
+                    run, exc, connector, source_event_id, raw_data, session,
+                    connector_id=connector_id,
+                    error_category="config",
+                    t_pipeline_start=started_at,
+                )
+            if pull_result is not None and (pull_result.count or pull_result.skipped):
+                _logger.info(
+                    "Document pull: %d pulled (%d reused), %d skipped",
+                    pull_result.count,
+                    pull_result.reused,
+                    len(pull_result.skipped),
+                    extra={**log_ctx, "skipped": pull_result.skipped[:10]},
+                )
+
         # --- optional pre-ingest validation ---
         if get_settings().validate_mapped_payload and connector.validation_schema_json:
             try:
@@ -225,6 +270,45 @@ class IngestionService:
             connector_id=connector_id,
         ).observe(time.perf_counter() - started_at)
         return run
+
+    async def _pull_documents(
+        self,
+        connector: ConnectorDefinition,
+        record: dict[str, Any],
+        mapped: dict[str, Any],
+    ) -> DocumentPullResult | None:
+        """Run document pull on *mapped* in place; *record* is the source record
+        the transport fetcher reads ids from (e.g. ODK ``__id``)."""
+        source_config = connector.get_source_config()
+        cfg = DocumentPullConfig.from_source_config(source_config)
+        if not cfg.enabled:
+            return None
+        settings = get_settings()
+        storage = StorageSettings.resolve(cfg.storage, settings)
+        if storage is None:
+            raise ValueError(
+                "document_pull is enabled but the object store is not configured: set "
+                "CONNECTOR_S3_ENDPOINT/_ACCESS_KEY/_SECRET_KEY and CONNECTOR_REGISTRY_DB_DSN "
+                "(or document_pull.storage overrides)"
+            )
+
+        transport_fetcher = None
+        try:
+            from ..transports import get_transport
+
+            transport = get_transport(connector.transport_type)
+            transport_fetcher = await transport.document_fetcher(connector, record)
+        except ValueError:
+            transport_fetcher = None
+        fetcher = ChainedFetcher(
+            transport_fetcher,
+            HttpUrlFetcher(timeout=float(source_config.get("http_timeout_seconds") or 60.0)),
+        )
+        try:
+            service = DocumentPullService(cfg, fetcher, RegistryDocumentStore(storage))
+            return await service.apply(mapped)
+        finally:
+            await fetcher.aclose()
 
     def _extract_envelope(
         self, connector: ConnectorDefinition, raw_data: dict[str, Any]
