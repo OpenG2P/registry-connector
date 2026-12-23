@@ -137,12 +137,13 @@ wrap it in the G2P envelope, and call the Registry Partner API.
 ## Document pull
 
 Works for every transport (webhook, WebSub, Kafka, ODK...). Pulls files a
-record refers to, uploads them to the registry's object store (Garage / any
-S3 API, `documents` bucket), writes a `g2p_registry_documents` catalog row,
-and replaces the value in the payload with the registry `document_id`. The
-registry then links them on both pipeline paths: ADD (intake form submission
-documents) and UPDATE (change-request documents), via
-`documents: [{document_id, label}]` on the section row.
+record refers to, uploads each one through the registry Partner API
+(`POST /partner/documents/upload_documents`, as the connector's
+`g2p_sender_id`) and replaces the value in the payload with the returned
+`document_id`. The registry links them on both pipeline paths when the
+template puts them in a section row's `documents: [{document_id, label}]`:
+ADD (intake form section documents) and UPDATE (change-request documents).
+The connector needs no storage or registry database credentials.
 
 A value can be:
 
@@ -154,12 +155,11 @@ A value can be:
 | id / filename on a field with `"url_template"` | GET on the template URL (host auto-allowed) |
 | ODK attachment filename (ODK Central transport) | submission attachment API |
 
-Global settings (same names as the registry's document handler):
-`CONNECTOR_S3_ENDPOINT`, `CONNECTOR_S3_ACCESS_KEY`, `CONNECTOR_S3_SECRET_KEY`,
-`CONNECTOR_S3_SECURE`, `CONNECTOR_S3_REGION` (default `us-east-1`),
-`CONNECTOR_S3_DOCUMENTS_BUCKET` (default `documents`) and
-`CONNECTOR_REGISTRY_DB_DSN`. Helm: set `global.s3Secret` (e.g. `commons-s3`)
-and `global.s3ServiceName` (e.g. `garage.<baseDomain>`).
+Uploads use `CONNECTOR_PARTNER_INGEST_BASE_URL`. With `CONNECTOR_SIGNING_ENABLED`
+and `CONNECTOR_SIGNING_PRIVATE_KEY_PEM` set, each upload carries a detached JWS
+over `{header, message}`, which the registry verifies against the sender's
+Partner Management key. Each upload is recorded in the connector's
+`pulled_documents` table, so a retried or replayed record reuses it.
 
 Per connector, in `source_config_json`:
 
@@ -182,7 +182,7 @@ Per connector, in `source_config_json`:
     "output": "object",
     "collect_into": null,
     "on_error": "skip",
-    "max_bytes": 20971520
+    "max_bytes": 10485760
   }
 }
 ```
@@ -201,16 +201,13 @@ Per connector, in `source_config_json`:
 - `collect_into`: optional dotted path of a list that also gets every pulled
   `{document_id, label}`.
 - `on_error`: `skip` keeps the original value; `fail` fails the run into the
-  DLQ. Either way, a document-store failure or a file the source has not
+  DLQ. Either way, an upload the registry could not take or a file the source has not
   received yet (ODK `exists: false`) fails the run as `transient` so nothing
   is silently lost. Too-large, refused-host and 4xx/404 errors are
   `permanent`.
-- `storage`: only `bucket` (`documents` or `default`, the registry's
-  `DocumentBucket` values) and `created_by`. Credentials and the registry DSN
-  come from service settings only. The DSN user needs INSERT on
-  `g2p_registry_documents`.
-- Region (`CONNECTOR_S3_REGION`) must equal Garage's `s3_region`. The bucket is
-  created on first use if the key may; otherwise pre-provision it.
+- `max_bytes`: per file; the registry's `partner_document_max_bytes`
+  (default 10 MiB) also applies. A file the registry rejects (type, size)
+  fails the run as `permanent`.
 
 ODK Central connectors also normalize a few NSR field shapes before mapping;
 set `"odk_normalize": false` in `source_config_json` to turn it off. Other

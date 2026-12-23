@@ -82,17 +82,6 @@ class Settings(BaseSettings):
     master_data_db_dsn: str = ""
     registry_db_dsn: str = ""
 
-    # Document pull (source_config_json.document_pull): S3-compatible object
-    # store the registry reads documents from (Garage in OpenG2P 1.3 commons;
-    # same s3_* names as the registry's own document handler). Documents are
-    # catalogued in g2p_registry_documents via registry_db_dsn.
-    s3_endpoint: str = ""
-    s3_access_key: str = ""
-    s3_secret_key: str = ""
-    s3_secure: bool = False
-    s3_region: str = "us-east-1"
-    s3_documents_bucket: str = "documents"
-
     # Persist per-run payload snapshots for debugging (disable in prod if sensitive).
     store_run_payloads: bool = True
     run_payload_max_bytes: int = 262_144
