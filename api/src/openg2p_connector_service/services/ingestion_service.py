@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import metrics as connector_metrics
-from ..clients import PartnerIngestClient
+from ..clients import PartnerDocumentClient, PartnerIngestClient
 from ..config import get_settings
 from ..documents import (
     DocumentPullConfig,
@@ -21,10 +21,10 @@ from ..documents import (
     DocumentPullResult,
     DocumentPullService,
     HttpUrlFetcher,
-    RegistryDocumentStore,
+    PartnerApiDocumentStore,
 )
+from ..database import get_session_factory
 from ..documents.fetchers import ChainedFetcher, DataUriFetcher
-from ..documents.store import StorageSettings
 from ..mappers import JmesPathMapper, PassthroughMapper
 from ..models import (
     ConnectorDefinition,
@@ -40,6 +40,7 @@ _logger = logging.getLogger("connector.service.ingestion")
 class IngestionService:
     def __init__(self):
         self._client = PartnerIngestClient()
+        self._document_client = PartnerDocumentClient()
         self._jmespath_mapper = JmesPathMapper()
         self._passthrough_mapper = PassthroughMapper()
 
@@ -299,12 +300,11 @@ class IngestionService:
         cfg = DocumentPullConfig.from_source_config(source_config)
         if not cfg.enabled:
             return None
-        storage = StorageSettings.resolve(cfg.storage, get_settings())
-        if storage is None:
+        sender_id = self._sender_id(connector, mapped)
+        if not sender_id:
             raise ValueError(
-                "document_pull is enabled but the object store is not configured: set "
-                "CONNECTOR_S3_ENDPOINT/_ACCESS_KEY/_SECRET_KEY and CONNECTOR_REGISTRY_DB_DSN "
-                "(or document_pull.storage overrides)"
+                "document_pull needs the partner sender id the documents are uploaded as: "
+                "set g2p_sender_id on the connector"
             )
 
         auth_headers: dict[str, str] = {}
@@ -348,9 +348,13 @@ class IngestionService:
         )
         scope = f"{connector.connector_id}|{source_event_id or ''}"
         try:
-            service = DocumentPullService(
-                cfg, fetcher, RegistryDocumentStore(storage), scope=scope
+            store = PartnerApiDocumentStore(
+                connector_id=connector.connector_id,
+                sender_id=sender_id,
+                client=self._document_client,
+                session_factory=get_session_factory(),
             )
+            service = DocumentPullService(cfg, fetcher, store, scope=scope)
             return await service.apply(mapped)
         finally:
             await fetcher.aclose()
@@ -366,6 +370,13 @@ class IngestionService:
             if isinstance(result, dict):
                 return result
         return raw_data
+
+    @staticmethod
+    def _sender_id(connector: ConnectorDefinition, data: dict[str, Any]) -> str:
+        header = data.get("header") if isinstance(data, dict) else None
+        if isinstance(header, dict) and header.get("sender_id"):
+            return str(header["sender_id"]).strip()
+        return (connector.g2p_sender_id or "").strip()
 
     def _wrap_in_g2p_envelope(
         self,

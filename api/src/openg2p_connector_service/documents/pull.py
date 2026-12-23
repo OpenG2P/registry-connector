@@ -13,7 +13,7 @@ from .config import DocumentFieldSpec, DocumentPullConfig
 import httpx
 
 from .fetchers import DocumentFetcher, DocumentNotAllowed, DocumentPending, DocumentTooLarge
-from .store import DocumentStore, StoredDocument, document_ids_for
+from .store import DocumentStore, StoredDocument
 
 _logger = logging.getLogger("connector.documents.pull")
 
@@ -39,6 +39,19 @@ def classify_error(exc: BaseException) -> str:
         return "permanent" if 400 <= code < 500 and code not in (408, 425, 429) else "transient"
     if isinstance(exc, ValueError):  # malformed data URI / base64
         return "permanent"
+    return "transient"
+
+
+_REGISTRY_VALIDATION_CODES = ("DOC-VAL-", "REQ-VAL-")
+
+
+def _upload_error_category(exc: BaseException) -> str:
+    """The registry rejecting the file itself will not change on retry."""
+    error_code = str(getattr(exc, "error_code", "") or "")
+    if error_code.startswith(_REGISTRY_VALIDATION_CODES):
+        return "permanent"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return classify_error(exc)
     return "transient"
 
 
@@ -231,9 +244,8 @@ class DocumentPullService:
         return raw
 
     async def _existing(self, stable_key: str) -> StoredDocument | None:
-        document_id, _ = document_ids_for(stable_key)
         try:
-            return await self._store.get_existing(document_id)
+            return await self._store.get_existing(stable_key)
         except Exception as exc:
             raise DocumentPullError(f"document store unavailable: {exc}") from exc
 
@@ -241,7 +253,9 @@ class DocumentPullService:
         try:
             return await self._store.put(stable_key, fetched)
         except Exception as exc:
-            raise DocumentPullError(f"document store write failed: {exc}") from exc
+            raise DocumentPullError(
+                f"document upload failed: {exc}", category=_upload_error_category(exc)
+            ) from exc
 
     async def _store_one(
         self, reference: str, slot: _Slot, result: DocumentPullResult

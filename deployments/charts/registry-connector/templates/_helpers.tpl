@@ -108,31 +108,4 @@ app.kubernetes.io/instance: {{ .Release.Name }}
       name: {{ .Values.global.metadataDsnSecret | quote }}
       key: {{ .Values.global.registryDsnKey | quote }}
 {{- end }}
-{{- if .Values.global.s3Secret }}
-- name: CONNECTOR_S3_ENDPOINT
-  value: {{ printf "%s:%s" (tpl (required "global.s3ServiceName is required when global.s3Secret is set" .Values.global.s3ServiceName) $) (toString (required "global.s3Port is required when global.s3Secret is set" .Values.global.s3Port)) | quote }}
-- name: CONNECTOR_S3_ACCESS_KEY
-  valueFrom:
-    secretKeyRef:
-      name: {{ .Values.global.s3Secret | quote }}
-      key: {{ .Values.global.s3AccessKey | quote }}
-- name: CONNECTOR_S3_SECRET_KEY
-  valueFrom:
-    secretKeyRef:
-      name: {{ .Values.global.s3Secret | quote }}
-      key: {{ .Values.global.s3SecretKey | quote }}
-- name: CONNECTOR_S3_SECURE
-  value: {{ .Values.global.s3Secure | quote }}
-- name: CONNECTOR_S3_REGION
-  value: {{ .Values.global.s3Region | quote }}
-- name: CONNECTOR_S3_DOCUMENTS_BUCKET
-  value: {{ .Values.global.documentsBucketName | quote }}
-{{- end }}
-{{- if and .Values.global.registryDbSecret (not .Values.global.metadataDsnSecret) }}
-- name: CONNECTOR_REGISTRY_DB_DSN
-  valueFrom:
-    secretKeyRef:
-      name: {{ .Values.global.registryDbSecret | quote }}
-      key: {{ .Values.global.registryDbDsnKey | quote }}
-{{- end }}
 {{- end -}}

@@ -53,14 +53,43 @@ async def test_unexpected_pull_error_goes_to_dlq_not_raised(session):
 
 
 @pytest.mark.asyncio
-async def test_missing_store_config_is_config_error(session):
+async def test_missing_sender_id_is_config_error(session):
     svc = IngestionService()
     conn = _connector(document_pull={"mode": "auto"})
+    conn.g2p_sender_id = None
     with patch.object(svc._client, "send", AsyncMock(return_value="cid")):
         run = await svc.process_record(conn, "e2", {"a": 1}, session)
-    assert run.status == RunStatus.FAILED and "object store" in run.last_error
+    assert run.status == RunStatus.FAILED and "g2p_sender_id" in run.last_error
     dlq = (await session.execute(select(DeadLetterEntry))).scalars().all()
     assert dlq[0].error_category == "config"
+
+
+@pytest.mark.asyncio
+async def test_documents_uploaded_through_partner_api_then_referenced(session):
+    svc = IngestionService()
+    conn = _connector(document_pull={"fields": [{"path": "household_attachment.photo", "label": "Photo"}]})
+    photo = "data:image/png;base64,iVBORw0KGgo="
+    record = {"household_attachment": {"photo": photo}}
+    upload = AsyncMock(return_value={"document_id": "reg-doc-1"})
+    session_factory = async_sessionmaker(session.bind, expire_on_commit=False)
+    with patch(
+        "openg2p_connector_service.services.ingestion_service.get_session_factory",
+        return_value=session_factory,
+    ), patch.object(svc._document_client, "upload", upload), patch.object(
+        svc._client, "send", AsyncMock(return_value="cid")
+    ) as send:
+        first = await svc.process_record(conn, "e3", record, session)
+        retry = await svc._pull_documents(conn, record, {"household_attachment": {"photo": photo}}, "e3")
+
+    assert first.status == RunStatus.SUCCESS, first.last_error
+    outbound = send.call_args.kwargs["payload"]
+    assert outbound["message"]["payload"]["household_attachment"]["photo"] == {
+        "document_id": "reg-doc-1",
+        "label": "Photo",
+    }
+    assert upload.await_count == 1
+    assert upload.await_args.kwargs["sender_id"] == "partner"
+    assert retry.reused == 1
 
 
 @pytest.mark.asyncio
