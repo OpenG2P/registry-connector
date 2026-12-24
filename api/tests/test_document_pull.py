@@ -17,12 +17,7 @@ from openg2p_connector_service.documents.fetchers import (
     HttpUrlFetcher,
 )
 from openg2p_connector_service.documents.pull import iter_slots, parse_path
-from openg2p_connector_service.documents.store import (
-    DocumentStore,
-    StorageSettings,
-    StoredDocument,
-    document_ids_for,
-)
+from openg2p_connector_service.documents.store import DocumentStore, StoredDocument
 from openg2p_connector_service.transports.odk_attachments import OdkAttachmentFetcher
 
 
@@ -31,15 +26,15 @@ class MemoryStore(DocumentStore):
         self.rows: dict[str, StoredDocument] = {}
         self.blobs: dict[str, bytes] = {}
 
-    async def get_existing(self, document_id):
-        row = self.rows.get(document_id)
-        return StoredDocument(**{**row.__dict__, "reused": True}) if row else None
+    async def get_existing(self, stable_key):
+        row = self.rows.get(stable_key)
+        return StoredDocument(row.document_id, row.filename, reused=True) if row else None
 
     async def put(self, stable_key, doc: FetchedDocument):
-        document_id, store_id = document_ids_for(stable_key)
-        self.blobs[store_id] = doc.content
-        row = StoredDocument(document_id, store_id, "documents", doc.filename)
-        self.rows[document_id] = row
+        document_id = f"doc-{len(self.rows) + 1}"
+        self.blobs[document_id] = doc.content
+        row = StoredDocument(document_id, doc.filename)
+        self.rows[stable_key] = row
         return row
 
 
@@ -217,33 +212,6 @@ async def test_http_url_fallback_through_chain():
     result = await DocumentPullService(cfg, chain, store).apply(payload)
     assert result.count == 1
     assert next(iter(store.rows.values())).filename == "consent.pdf"
-
-
-def test_storage_settings_resolve():
-    class S:
-        s3_endpoint = "garage.example.org:443"
-        s3_access_key = "k"
-        s3_secret_key = "s"
-        s3_secure = True
-        s3_region = "us-east-1"
-        s3_documents_bucket = "documents"
-        registry_db_dsn = "postgresql://u:p@db/registry"
-
-    cfg = StorageSettings.resolve({"bucket": "default", "s3_secret_key": "ignored"}, S())
-    assert cfg is not None and cfg.bucket == "default" and cfg.s3_secret_key == "s"
-    with pytest.raises(ValueError):
-        StorageSettings.resolve({"bucket": "other"}, S())
-
-    class PortOnly(S):
-        s3_endpoint = ":443"
-
-    assert StorageSettings.resolve({}, PortOnly()) is None
-
-    class Empty(S):
-        s3_endpoint = ""
-
-    assert StorageSettings.resolve({}, Empty()) is None
-    assert json.dumps(document_ids_for("k")) == json.dumps(document_ids_for("k"))
 
 
 def _http(handler, **kw):

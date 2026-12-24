@@ -12,8 +12,7 @@ Example ``source_config_json``::
         ],
         "output": "object",
         "on_error": "skip",
-        "max_bytes": 20971520,
-        "storage": {"bucket": "documents"}
+        "max_bytes": 10485760
       }
     }
 
@@ -57,9 +56,9 @@ fails the run so it lands in the DLQ and can be replayed. Either way a
 document-store failure, or a source that says the file is not uploaded yet,
 fails the run (transient) so nothing is silently lost.
 
-``storage``: only ``bucket`` and ``created_by`` may be overridden here;
-credentials and the registry DSN come from service settings, never from
-connector config.
+Files are uploaded through the registry Partner API as the connector's
+``g2p_sender_id`` into the registry's ``documents`` bucket; the registry's
+``partner_document_max_bytes`` caps ``max_bytes``.
 """
 
 from __future__ import annotations
@@ -116,8 +115,7 @@ class DocumentPullConfig:
     output: str = "object"
     collect_into: str | None = None
     on_error: str = "skip"
-    max_bytes: int = 20 * 1024 * 1024
-    storage: dict[str, Any] = field(default_factory=dict)
+    max_bytes: int = 10 * 1024 * 1024
     http: HttpFetchConfig = field(default_factory=HttpFetchConfig)
 
     @classmethod
@@ -164,7 +162,6 @@ class DocumentPullConfig:
         if mode == "fields" and not fields:
             enabled = False
 
-        storage = raw.get("storage") if isinstance(raw.get("storage"), dict) else {}
         http_raw = raw.get("http") if isinstance(raw.get("http"), dict) else {}
         hosts = http_raw.get("allowed_hosts") or []
         if isinstance(hosts, str):
@@ -186,7 +183,6 @@ class DocumentPullConfig:
             else None,
             on_error=on_error,
             max_bytes=_as_int(raw.get("max_bytes"), cls.max_bytes, "max_bytes"),
-            storage=dict(storage),
             http=http,
         )
 
