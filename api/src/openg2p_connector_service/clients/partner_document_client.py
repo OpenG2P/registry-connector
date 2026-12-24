@@ -1,4 +1,5 @@
-import base64
+import hashlib
+import json
 import logging
 import time
 import uuid
@@ -22,7 +23,12 @@ class PartnerDocumentRejected(Exception):
 
 
 class PartnerDocumentClient:
-    """Uploads files to the registry through ``/partner/documents/upload_documents``."""
+    """Uploads files to the registry through ``/partner/documents/upload_documents``.
+
+    Multipart: the file as ``files`` plus form fields ``header``, ``message``
+    and ``signature``. ``message`` lists the file's filename and sha256, so the
+    detached JWS over ``{header, message}`` covers the bytes.
+    """
 
     async def upload(
         self,
@@ -33,14 +39,16 @@ class PartnerDocumentClient:
     ) -> dict[str, Any]:
         settings = get_settings()
         url = f"{settings.partner_ingest_base_url.rstrip('/')}/partner/documents/upload_documents"
-        envelope = self._envelope(document, sender_id)
+        form = self._form(document, sender_id)
+        content_type = document.content_type or "application/octet-stream"
+        files = [("files", (document.filename, document.content, content_type))]
         timeout = float(timeout_seconds or settings.partner_ingest_timeout)
 
         started_at = time.perf_counter()
         status_label = "error"
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(url, json=envelope)
+                response = await client.post(url, data=form, files=files)
                 status_label = f"{response.status_code // 100}xx"
                 response.raise_for_status()
                 body = response.json()
@@ -63,23 +71,18 @@ class PartnerDocumentClient:
         return documents[0]
 
     @staticmethod
-    def _envelope(document: FetchedDocument, sender_id: str) -> dict[str, Any]:
+    def _form(document: FetchedDocument, sender_id: str) -> dict[str, str]:
         header = {
             "sender_id": sender_id,
             "message_id": uuid.uuid4().hex,
             "message_ts": datetime.now(timezone.utc).isoformat(),
         }
-        message = {
-            "documents": [
-                {
-                    "filename": document.filename,
-                    "content_type": document.content_type,
-                    "content_base64": base64.b64encode(document.content).decode("ascii"),
-                }
-            ]
-        }
-        envelope: dict[str, Any] = {"header": header, "message": message}
+        entry = {"filename": document.filename, "sha256": hashlib.sha256(document.content).hexdigest()}
+        if document.content_type:
+            entry["content_type"] = document.content_type
+        message = {"documents": [entry]}
+        form = {"header": json.dumps(header), "message": json.dumps(message)}
         signature = detached_signature({"header": header, "message": message})
         if signature:
-            envelope["signature"] = signature
-        return envelope
+            form["signature"] = signature
+        return form

@@ -138,9 +138,10 @@ wrap it in the G2P envelope, and call the Registry Partner API.
 
 Works for every transport (webhook, WebSub, Kafka, ODK...). Pulls files a
 record refers to, uploads each one through the registry Partner API
-(`POST /partner/documents/upload_documents`, as the connector's
-`g2p_sender_id`) and replaces the value in the payload with the returned
-`document_id`. The registry links them on both pipeline paths when the
+(`POST /partner/documents/upload_documents`, multipart, as the connector's
+`g2p_sender_id`; with signing on, the signed message carries each file's
+sha256) and replaces the value in the payload with the returned
+`document_id`. The registry accepts only documents the same partner uploaded. The registry links them on both pipeline paths when the
 template puts them in a section row's `documents: [{document_id, label}]`:
 ADD (intake form section documents) and UPDATE (change-request documents).
 The connector needs no storage or registry database credentials.

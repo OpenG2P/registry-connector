@@ -1,5 +1,8 @@
 import base64
+import hashlib
 import json
+from email.parser import BytesParser
+from email.policy import HTTP
 
 import httpx
 import jwt
@@ -90,8 +93,21 @@ def _mock_partner_api(monkeypatch, response_body):
     return requests
 
 
+def _multipart(request):
+    """Form fields and files of a multipart request."""
+    raw = f"Content-Type: {request.headers['content-type']}\r\n\r\n".encode() + request.content
+    fields, files = {}, []
+    for part in BytesParser(policy=HTTP).parsebytes(raw).iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if part.get_filename():
+            files.append((name, part.get_filename(), part.get_content_type(), part.get_payload(decode=True)))
+        else:
+            fields[name] = part.get_payload(decode=True).decode()
+    return fields, files
+
+
 @pytest.mark.asyncio
-async def test_client_sends_partner_envelope(monkeypatch):
+async def test_client_sends_multipart_upload(monkeypatch):
     requests = _mock_partner_api(
         monkeypatch, {"status": "SUCCESS", "documents": [{"document_id": "d-1"}]}
     )
@@ -102,14 +118,16 @@ async def test_client_sends_partner_envelope(monkeypatch):
     assert uploaded["document_id"] == "d-1"
     request = requests[0]
     assert str(request.url) == "http://registry-partner-api/partner/documents/upload_documents"
-    body = json.loads(request.content)
-    assert body["header"]["sender_id"] == "coop-1"
-    assert body["header"]["message_id"] and body["header"]["message_ts"]
-    assert "signature" not in body
-    file = body["message"]["documents"][0]
-    assert file["filename"] == "consent.pdf"
-    assert file["content_type"] == "application/pdf"
-    assert base64.b64decode(file["content_base64"]) == PDF.content
+    fields, files = _multipart(request)
+    header, message = json.loads(fields["header"]), json.loads(fields["message"])
+    assert header["sender_id"] == "coop-1"
+    assert header["message_id"] and header["message_ts"]
+    assert "signature" not in fields
+    assert message["documents"] == [
+        {"filename": "consent.pdf", "sha256": hashlib.sha256(PDF.content).hexdigest(),
+         "content_type": "application/pdf"}
+    ]
+    assert files == [("files", "consent.pdf", "application/pdf", PDF.content)]
 
 
 @pytest.mark.asyncio
@@ -127,12 +145,12 @@ async def test_client_signs_header_and_message_when_signing_enabled(monkeypatch)
 
     await PartnerDocumentClient().upload(PDF, sender_id="coop-1")
 
-    body = json.loads(requests[0].content)
+    fields, _ = _multipart(requests[0])
     signed = json.dumps(
-        {"header": body["header"], "message": body["message"]},
+        {"header": json.loads(fields["header"]), "message": json.loads(fields["message"])},
         separators=(",", ":"), sort_keys=True, ensure_ascii=False,
     ).encode()
-    protected_header, empty, signature = body["signature"].split(".")
+    protected_header, empty, signature = fields["signature"].split(".")
     assert empty == ""
     payload = base64.urlsafe_b64encode(signed).rstrip(b"=").decode()
     jwt.PyJWS().decode(
