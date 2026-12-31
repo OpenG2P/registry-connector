@@ -39,7 +39,7 @@ commonEnv:
 
 postgresCheckerInit:
   enabled: true
-  : jbergknoff/postgresql-client:latest
+  image: jbergknoff/postgresql-client:latest
 
 postgres-init:
   enabled: true
