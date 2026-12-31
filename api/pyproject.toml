@@ -29,7 +29,6 @@ dependencies = [
   "PyJWT[crypto]>=2.8",
   "aiokafka>=0.9",
   "aio-pika>=9.0",
-  "aiobotocore>=2.5",
   "opentelemetry-api",
   "opentelemetry-sdk",
   "opentelemetry-instrumentation-fastapi",

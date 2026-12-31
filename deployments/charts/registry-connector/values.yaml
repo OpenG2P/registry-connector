@@ -19,24 +19,6 @@ global:
   metadataDsnSecret: ""
   masterDataDsnKey: master_data_dsn
   registryDsnKey: registry_db_dsn
-  # Optional: registry DB DSN for ODK attachment catalog writes (when metadataDsnSecret unset).
-  registryDbSecret: ""
-  registryDbDsnKey: registry_db_dsn
-  # Optional: object store for document pull (source_config_json.document_pull).
-  # Leave s3Secret empty to disable. Defaults are the in-cluster commons Garage
-  # (the connector only uploads, so no public/presign host is needed);
-  # override per deployment. Credentials come from the secret the commons
-  # Garage init job writes. Catalog rows need a registry DB DSN with INSERT on
-  # g2p_registry_documents (registryDbSecret, or registryDsnKey in
-  # metadataDsnSecret - make sure that user is not read-only).
-  s3Secret: ""   # e.g. commons-s3
-  s3ServiceName: commons-garage
-  s3Port: "3900"
-  s3AccessKey: root-user
-  s3SecretKey: root-password
-  s3Secure: false
-  s3Region: us-east-1   # must equal Garage's s3_region
-  documentsBucketName: documents
 
 imagePullSecrets: []
 

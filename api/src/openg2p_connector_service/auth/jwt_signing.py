@@ -29,6 +29,24 @@ def sign_payload(payload: dict[str, Any]) -> str | None:
     )
 
 
+def detached_signature(payload: dict[str, Any]) -> str | None:
+    """Detached JWS over *payload* (sorted keys, compact JSON), the form the
+    registry Partner API verifies on ``{header, message}`` envelopes."""
+    settings = get_settings()
+    private_key_pem = (settings.signing_private_key_pem or "").strip()
+    if not private_key_pem or not settings.signing_enabled:
+        return None
+
+    body = json.dumps(
+        payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False
+    ).encode()
+    token = jwt.PyJWS().encode(
+        body, private_key_pem, algorithm=settings.signing_algorithm or "RS256"
+    )
+    protected_header, _, signature = token.split(".")
+    return f"{protected_header}..{signature}"
+
+
 def signature_headers_for(payload: dict[str, Any]) -> dict[str, str]:
     token = sign_payload(payload)
     if not token:

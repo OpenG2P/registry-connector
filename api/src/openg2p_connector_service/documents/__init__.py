@@ -1,11 +1,11 @@
-"""Document pull: fetch binary files referenced by a source record, store them
-in the registry document store (S3 / Garage + ``g2p_registry_documents`` catalog) and
-replace the reference in the payload with a registry ``document_id``.
+"""Document pull: fetch binary files referenced by a source record, upload them
+to the registry through its Partner API (``/partner/documents/upload_documents``)
+and replace the reference in the payload with the returned ``document_id``.
 
-The registry ingestion pipeline accepts ``documents: [{document_id, label}]`` on
-section rows (ADD -> intake form submission documents, UPDATE -> change-request
-documents) but validates every ``document_id`` against the catalog, so the
-binary must be uploaded before the payload is sent to Partner API.
+The registry ingestion pipeline links ``documents: [{document_id, label}]`` on
+section rows (ADD -> intake form section documents, UPDATE -> change-request
+row documents) and validates every ``document_id`` against its catalog, so the
+file is uploaded before the payload is sent to ``/partner/ingest_data``.
 
 Configured per connector under ``source_config_json.document_pull``; see
 :class:`DocumentPullConfig`.
@@ -14,7 +14,7 @@ Configured per connector under ``source_config_json.document_pull``; see
 from .config import DocumentFieldSpec, DocumentPullConfig
 from .fetchers import DocumentFetcher, FetchedDocument, HttpUrlFetcher
 from .pull import DocumentPullError, DocumentPullResult, DocumentPullService
-from .store import DocumentStore, RegistryDocumentStore, StoredDocument
+from .store import DocumentStore, PartnerApiDocumentStore, StoredDocument
 
 __all__ = [
     "DocumentFetcher",
@@ -26,6 +26,6 @@ __all__ = [
     "DocumentStore",
     "FetchedDocument",
     "HttpUrlFetcher",
-    "RegistryDocumentStore",
+    "PartnerApiDocumentStore",
     "StoredDocument",
 ]
