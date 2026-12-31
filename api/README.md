@@ -210,9 +210,9 @@ Per connector, in `source_config_json`:
   (default 10 MiB) also applies. A file the registry rejects (type, size)
   fails the run as `permanent`.
 
-ODK Central connectors also normalize a few NSR field shapes before mapping;
-set `"odk_normalize": false` in `source_config_json` to turn it off. Other
-transports never run it.
+ODK Central connectors can normalize a few NSR field shapes before mapping;
+set `"odk_normalize": true` in `source_config_json` to turn it on. It is off
+by default, and other transports never run it.
 
 Document ids are derived from connector, source event and the document's
 source key, so retries and DLQ replays reuse the stored document, while the

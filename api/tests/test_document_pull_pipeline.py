@@ -100,3 +100,14 @@ async def test_odk_normalize_only_for_odk_connectors(session):
         await svc.process_record(_connector("webhook"), "e3", dict(payload), session)
     sent = send.call_args.kwargs["payload"]["message"]["payload"]
     assert "household_location_details" not in sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cfg, normalized", [({}, False), ({"odk_normalize": True}, True)])
+async def test_odk_normalize_is_opt_in(session, cfg, normalized):
+    svc = IngestionService()
+    payload = {"location_details": {"locality_ea_code": "X1"}}
+    with patch.object(svc._client, "send", AsyncMock(return_value="cid")) as send:
+        await svc.process_record(_connector("odk_central", **cfg), "e4", dict(payload), session)
+    sent = send.call_args.kwargs["payload"]["message"]["payload"]
+    assert ("household_location_details" in sent) is normalized

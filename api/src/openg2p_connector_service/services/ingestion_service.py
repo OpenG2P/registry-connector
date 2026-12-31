@@ -152,13 +152,13 @@ class IngestionService:
                 t_pipeline_start=started_at,
             )
 
-        # --- ODK field normalize (ODK Central connectors only; opt out with
-        # source_config_json.odk_normalize=false) ---
+        # --- ODK field normalize (ODK Central connectors only; opt in with
+        # source_config_json.odk_normalize=true) ---
         if (
             isinstance(mapped, dict)
             and connector.transport_type == "odk_central"
-            and str(connector.get_source_config().get("odk_normalize", True)).lower()
-            not in ("false", "0", "no", "off")
+            and str(connector.get_source_config().get("odk_normalize", False)).lower()
+            in ("true", "1", "yes", "on")
         ):
             from .odk_payload_normalize import normalize_odk_payload
 
