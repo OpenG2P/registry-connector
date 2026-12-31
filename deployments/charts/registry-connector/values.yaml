@@ -1,4 +1,5 @@
 global:
+  # May be a template, e.g. '{{ .Release.Name }}-connector.example.org'.
   connectorHostname: connector.example.org
   postgresqlHost: commons-postgresql
   postgresqlPort: 5432
@@ -7,10 +8,12 @@ global:
   connectorDBUser: '{{ if eq .Release.Name "connector" }}connector_user{{ else }}{{ printf "%s_connector_user" .Release.Name | replace "-" "_" }}{{ end }}'
   connectorDBSecret: '{{ if eq .Release.Name "connector" }}connector{{ else }}{{ .Release.Name }}-connector{{ end }}'
   connectorDBUserPasswordKey: '{{ if eq .Release.Name "connector" }}connector-db-user{{ else }}{{ .Release.Name }}-connector-db-user{{ end }}'
+  # May be a template, e.g. '{{ .Release.Name }}-redis-master' (a parent registry's own Redis).
   redisHost: commons-redis-master
   redisPort: 6379
   redisDb: 1
   # In-cluster Partner API service name (no scheme). Chart builds the base URL.
+  # May be a template, e.g. '{{ .Release.Name }}-partner-api'.
   partnerApiService: registry-partner-api
   # Optional secret with DSNs for Connector UI metadata dropdowns.
   metadataDsnSecret: ""
@@ -36,7 +39,7 @@ commonEnv:
 
 postgresCheckerInit:
   enabled: true
-  : jbergknoff/postgresql-client:latest
+  image: jbergknoff/postgresql-client:latest
 
 postgres-init:
   enabled: true

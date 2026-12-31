@@ -46,8 +46,18 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- tpl .Values.global.connectorDBUserPasswordKey . -}}
 {{- end -}}
 
+{{/* Public hostname; may be a template (e.g. '{{ .Release.Name }}-connector.{{ .Values.global.baseDomain }}' from a parent chart). */}}
+{{- define "registry-connector.hostname" -}}
+{{- tpl .Values.global.connectorHostname . -}}
+{{- end -}}
+
+{{/* Redis host; may be a template (e.g. '{{ .Release.Name }}-redis-master' from a parent chart). */}}
+{{- define "registry-connector.redisHost" -}}
+{{- tpl .Values.global.redisHost . -}}
+{{- end -}}
+
 {{- define "registry-connector.partnerBaseUrl" -}}
-{{- printf "http://%s.%s.svc.cluster.local" .Values.global.partnerApiService .Release.Namespace -}}
+{{- printf "http://%s.%s.svc.cluster.local" (tpl .Values.global.partnerApiService .) .Release.Namespace -}}
 {{- end -}}
 
 {{- define "registry-connector.postgresWaitArgs" -}}
@@ -81,9 +91,9 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - name: CONNECTOR_PARTNER_INGEST_BASE_URL
   value: {{ include "registry-connector.partnerBaseUrl" . | quote }}
 - name: CONNECTOR_CELERY_BROKER_URL
-  value: {{ printf "redis://%s:%v/%v" .Values.global.redisHost .Values.global.redisPort .Values.global.redisDb | quote }}
+  value: {{ printf "redis://%s:%v/%v" (include "registry-connector.redisHost" .) .Values.global.redisPort .Values.global.redisDb | quote }}
 - name: CONNECTOR_CELERY_RESULT_BACKEND
-  value: {{ printf "redis://%s:%v/%v" .Values.global.redisHost .Values.global.redisPort .Values.global.redisDb | quote }}
+  value: {{ printf "redis://%s:%v/%v" (include "registry-connector.redisHost" .) .Values.global.redisPort .Values.global.redisDb | quote }}
 - name: CONNECTOR_LOG_LEVEL
   value: {{ .Values.commonEnv.CONNECTOR_LOG_LEVEL | quote }}
 - name: CONNECTOR_STORE_RUN_PAYLOADS

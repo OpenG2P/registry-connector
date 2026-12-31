@@ -134,6 +134,90 @@ wrap it in the G2P envelope, and call the Registry Partner API.
 }
 ```
 
+## Document pull
+
+Works for every transport (webhook, WebSub, Kafka, ODK...). Pulls files a
+record refers to, uploads each one through the registry Partner API
+(`POST /partner/documents/upload_documents`, multipart, as the connector's
+`g2p_sender_id`; with signing on, the signed message carries each file's
+sha256) and replaces the value in the payload with the returned
+`document_id`. The registry accepts only documents the same partner uploaded. The registry links them on both pipeline paths when the
+template puts them in a section row's `documents: [{document_id, label}]`:
+ADD (intake form section documents) and UPDATE (change-request documents).
+The connector needs no storage or registry database credentials.
+
+A value can be:
+
+| Value in the record | How it is fetched |
+| --- | --- |
+| `data:image/png;base64,...` (optionally `;name=file.png`) | decoded inline |
+| raw base64 on a field with `"encoding": "base64"` | decoded inline |
+| `https://host/...` with host in `http.allowed_hosts` | HTTP GET (no redirects) |
+| id / filename on a field with `"url_template"` | GET on the template URL (host auto-allowed) |
+| ODK attachment filename (ODK Central transport) | submission attachment API |
+
+Uploads use `CONNECTOR_PARTNER_INGEST_BASE_URL`. With `CONNECTOR_SIGNING_ENABLED`
+and `CONNECTOR_SIGNING_PRIVATE_KEY_PEM` set, each upload carries a detached JWS
+over `{header, message}`, which the registry verifies against the sender's
+Partner Management key. Each upload is recorded in the connector's
+`pulled_documents` table, so a retried or replayed record reuses it.
+
+Per connector, in `source_config_json`:
+
+```json
+{
+  "document_pull": {
+    "mode": "fields",
+    "fields": [
+      {"path": "household_documents.*.household_attachment_*", "label": "{key}"},
+      {"path": "members[*].photo", "encoding": "base64", "content_type": "image/jpeg",
+       "filename": "{key}.jpg", "label": "Photo"},
+      {"path": "consent_doc_id", "url_template": "https://dms.example.org/files/{value}"}
+    ],
+    "http": {
+      "allowed_hosts": ["files.example.org", "*.partner.example.org"],
+      "headers": {"Authorization": "Bearer ..."},
+      "use_connector_auth": false,
+      "verify_tls": true
+    },
+    "output": "object",
+    "collect_into": null,
+    "on_error": "skip",
+    "max_bytes": 10485760
+  }
+}
+```
+
+- `mode`: `fields` pulls only the listed paths. `auto` also pulls, anywhere in
+  the payload, every data URI, every URL on an allowed host, and every value
+  equal to an attachment name the transport lists (ODK).
+- `path`: dotted keys; `*` / `prefix*` match mapping keys, `[*]` iterates a
+  list, `[n]` picks an index.
+- `label` / `filename`: literal or template with `{key}` (leaf key) and
+  `{filename}`.
+- `http.allowed_hosts`: host globs (`*` = any). URLs to other hosts are
+  refused; `headers` and (with `use_connector_auth`) the connector's own auth
+  headers are only sent to allowed hosts.
+- `output`: `object` → `{"document_id", "label"}`; `id` → bare id string.
+- `collect_into`: optional dotted path of a list that also gets every pulled
+  `{document_id, label}`.
+- `on_error`: `skip` keeps the original value; `fail` fails the run into the
+  DLQ. Either way, an upload the registry could not take or a file the source has not
+  received yet (ODK `exists: false`) fails the run as `transient` so nothing
+  is silently lost. Too-large, refused-host and 4xx/404 errors are
+  `permanent`.
+- `max_bytes`: per file; the registry's `partner_document_max_bytes`
+  (default 10 MiB) also applies. A file the registry rejects (type, size)
+  fails the run as `permanent`.
+
+ODK Central connectors can normalize a few NSR field shapes before mapping;
+set `"odk_normalize": true` in `source_config_json` to turn it on. It is off
+by default, and other transports never run it.
+
+Document ids are derived from connector, source event and the document's
+source key, so retries and DLQ replays reuse the stored document, while the
+same file in two different records gets its own catalog row.
+
 ## Auth strategies
 
 | `auth_type` | Description | Secrets required |
